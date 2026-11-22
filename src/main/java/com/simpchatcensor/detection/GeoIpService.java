@@ -42,7 +42,7 @@ public final class GeoIpService implements AutoCloseable {
         }
     }
 
-    public Optional<CountryMatch> lookup(InetAddress address) {
+    public synchronized Optional<CountryMatch> lookup(InetAddress address) {
         DatabaseReader snapshot = reader;
         if (snapshot == null || address == null) {
             return Optional.empty();

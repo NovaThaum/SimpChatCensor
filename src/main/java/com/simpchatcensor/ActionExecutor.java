@@ -59,6 +59,11 @@ public final class ActionExecutor {
         record(player, result, originalText, source);
 
         DetectionAction action = result.action() == null ? config.defaultAction() : result.action();
+        if (action == DetectionAction.WARN && bannedWordManager.containsEmoji(originalText)) {
+            cancel.run();
+            warn(player, config, result);
+            return true;
+        }
         return switch (action) {
             case WARN -> {
                 warn(player, config, result);
@@ -98,12 +103,14 @@ public final class ActionExecutor {
             return;
         }
 
+        Component message = ColorUtil.component(config.staffMessage(), placeholders(player, result));
         SchedulerUtil.runGlobal(plugin, () -> {
-            Component message = ColorUtil.component(config.staffMessage(), placeholders(player, result));
             for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
-                if (onlinePlayer.hasPermission("simpchatcensor.notify")) {
-                    onlinePlayer.sendMessage(message);
-                }
+                SchedulerUtil.runForPlayer(plugin, onlinePlayer, () -> {
+                    if (onlinePlayer.isOnline() && onlinePlayer.hasPermission("simpchatcensor.notify")) {
+                        onlinePlayer.sendMessage(message);
+                    }
+                });
             }
         });
     }

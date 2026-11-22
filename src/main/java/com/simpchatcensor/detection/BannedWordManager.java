@@ -5,6 +5,8 @@ import com.simpchatcensor.config.PluginConfig;
 
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -18,105 +20,121 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 public final class BannedWordManager implements AutoCloseable {
+    private static final Pattern TEXT_TOKEN = Pattern.compile("[\\p{L}\\p{N}]+");
+    private static final Set<String> AMBIGUOUS_RULES = Set.of("嘛的", "麻的", "马的", "妈德", "马德", "垃圾", "作弊");
+    private static final Set<String> GENERAL_TERMS = Set.of("垃圾", "作弊");
     private final Logger logger;
     private final PinyinConverter pinyinConverter = new PinyinConverter();
-    private final GeoIpService geoIpService = new GeoIpService();
     private final EmojiDetector emojiDetector = new EmojiDetector();
+    private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
+    private volatile State state;
 
-    private volatile PluginConfig config;
-    private volatile Set<String> literalWords = Set.of();
-    private volatile Map<String, String> normalizedWords = Map.of();
-    private volatile List<Pattern> regexPatterns = List.of();
-    private volatile Map<String, Set<String>> pinyinIndex = Map.of();
-    private volatile List<String> levenshteinWords = List.of();
-    private volatile IpDomainDetector ipDomainDetector;
+    private record State(PluginConfig config, Map<String, Pattern> literalWords, Map<String, String> normalizedWords,
+                         List<Pattern> regexPatterns, Map<String, Set<String>> pinyinIndex,
+                         List<String> levenshteinWords, GeoIpService geoIpService, IpDomainDetector ipDomainDetector) { }
 
     public BannedWordManager(Logger logger) {
         this.logger = logger;
     }
 
     public synchronized void reload(PluginConfig newConfig) {
-        this.config = newConfig;
-        this.literalWords = compileLiteralWords(newConfig.bannedWords());
-        this.normalizedWords = compileNormalizedWords(newConfig.bannedWords());
-        this.regexPatterns = compileRegexPatterns(newConfig);
-        this.pinyinIndex = compilePinyinIndex(newConfig);
-        this.levenshteinWords = compileLevenshteinWords(newConfig);
-        this.geoIpService.reload(newConfig, logger);
-        this.ipDomainDetector = new IpDomainDetector(newConfig.ipDomain(), geoIpService);
+        GeoIpService geo = new GeoIpService();
+        geo.reload(newConfig, logger);
+        State next = new State(newConfig, compileLiteralWords(newConfig.bannedWords()),
+                compileNormalizedWords(newConfig.bannedWords()), compileRegexPatterns(newConfig),
+                compilePinyinIndex(newConfig), compileLevenshteinWords(newConfig), geo,
+                new IpDomainDetector(newConfig.ipDomain(), geo));
+        lifecycle.writeLock().lock();
+        try {
+            State previous = state;
+            state = next;
+            if (previous != null) previous.geoIpService().close();
+        } finally {
+            lifecycle.writeLock().unlock();
+        }
     }
 
     public Optional<DetectionResult> scan(String message) {
-        PluginConfig snapshot = config;
-        if (snapshot == null || message == null || message.isBlank()) {
-            return Optional.empty();
+        lifecycle.readLock().lock();
+        try {
+            return scan(message, state);
+        } finally {
+            lifecycle.readLock().unlock();
         }
+    }
 
-        Optional<DetectionResult> basic = scanBasic(message, snapshot);
-        if (basic.isPresent()) {
-            return basic;
-        }
-
-        IpDomainDetector detector = ipDomainDetector;
-        if (detector != null) {
-            Optional<DetectionResult> ipDomain = detector.detectInMessage(message);
-            if (ipDomain.isPresent()) {
-                return ipDomain;
-            }
-        }
-
-        Optional<DetectionResult> pinyin = scanPinyin(message, snapshot);
-        if (pinyin.isPresent()) {
-            return pinyin;
-        }
-
-        Optional<DetectionResult> levenshtein = scanLevenshtein(message, snapshot);
-        if (levenshtein.isPresent()) {
-            return levenshtein;
-        }
-
+    private Optional<DetectionResult> scan(String message, State rules) {
+        if (rules == null || message == null || message.isBlank()) return Optional.empty();
+        PluginConfig snapshot = rules.config();
+        Optional<DetectionResult> result = scanBasic(message, snapshot, rules);
+        if (result.isPresent()) return result;
+        result = rules.ipDomainDetector().detectInMessage(message);
+        if (result.isPresent()) return result;
+        result = scanPinyin(message, snapshot, rules);
+        if (result.isPresent()) return result;
+        result = scanLevenshtein(message, snapshot, rules);
+        if (result.isPresent()) return result;
         return emojiDetector.detect(message).map(match -> DetectionResult.of(
-                DetectionType.EMOJI,
-                match.detectedText(),
-                match.rule(),
-                DetectionAction.CANCEL,
-                "emoji character"
-        ));
+                DetectionType.EMOJI, match.detectedText(), match.rule(), DetectionAction.CANCEL, "emoji character"));
     }
 
     public Optional<DetectionResult> scanRemoteAddress(InetAddress address) {
-        IpDomainDetector detector = ipDomainDetector;
-        return detector == null ? Optional.empty() : detector.detectRemoteAddress(address);
+        lifecycle.readLock().lock();
+        try {
+            State snapshot = state;
+            return snapshot == null ? Optional.empty() : snapshot.ipDomainDetector().detectRemoteAddress(address);
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
+    public boolean containsEmoji(String message) {
+        return emojiDetector.detect(message).isPresent();
     }
 
     public String censor(String message, DetectionResult result) {
-        String filtered = replaceCaseInsensitive(message, result.detectedText());
-        if (!filtered.equals(message)) {
-            return filtered;
+        lifecycle.readLock().lock();
+        try {
+            // Emoji remains a mandatory cancellation even when an earlier rule matched.
+            if (emojiDetector.detect(message).isPresent()) return "[内容已过滤]";
+            String filtered = message;
+            DetectionResult current = result;
+            for (int i = 0; i < 128; i++) {
+                String next = replaceCaseInsensitive(filtered, current.detectedText());
+                if (next.equals(filtered)) return "[内容已过滤]";
+                filtered = next;
+                Optional<DetectionResult> remaining = scan(filtered, state);
+                if (remaining.isEmpty()) return filtered;
+                current = remaining.orElseThrow();
+                if (current.action() != DetectionAction.FILTER) return "[内容已过滤]";
+            }
+            return "[内容已过滤]";
+        } finally {
+            lifecycle.readLock().unlock();
         }
-
-        filtered = replaceCaseInsensitive(message, result.rule());
-        if (!filtered.equals(message)) {
-            return filtered;
-        }
-
-        return "[内容已过滤]";
     }
 
     public List<String> bannedWords() {
-        PluginConfig snapshot = config;
-        return snapshot == null ? List.of() : snapshot.bannedWords();
+        State snapshot = state;
+        return snapshot == null ? List.of() : snapshot.config().bannedWords();
     }
 
     @Override
-    public void close() {
-        geoIpService.close();
+    public synchronized void close() {
+        lifecycle.writeLock().lock();
+        try {
+            State previous = state;
+            state = null;
+            if (previous != null) previous.geoIpService().close();
+        } finally {
+            lifecycle.writeLock().unlock();
+        }
     }
 
-    private Optional<DetectionResult> scanBasic(String message, PluginConfig snapshot) {
+    private Optional<DetectionResult> scanBasic(String message, PluginConfig snapshot, State rules) {
         DetectionAction action = snapshot.defaultAction();
         if (snapshot.useRegex()) {
-            for (Pattern pattern : regexPatterns) {
+            for (Pattern pattern : rules.regexPatterns()) {
                 Matcher matcher = pattern.matcher(message);
                 if (matcher.find()) {
                     return Optional.of(DetectionResult.of(
@@ -131,63 +149,88 @@ public final class BannedWordManager implements AutoCloseable {
             return Optional.empty();
         }
 
-        String lower = TextPreprocessor.basicLower(message);
-        for (String word : literalWords) {
-            if (lower.contains(word)) {
-                return Optional.of(DetectionResult.of(
-                        DetectionType.LITERAL,
-                        word,
-                        word,
-                        action,
-                        "literal"
-                ));
-            }
-        }
-
-        if (snapshot.advancedPreprocess()) {
-            String normalizedMessage = TextPreprocessor.advanced(message);
-            for (Map.Entry<String, String> entry : normalizedWords.entrySet()) {
-                if (normalizedMessage.contains(entry.getKey())) {
-                    return Optional.of(DetectionResult.of(
-                            DetectionType.LITERAL,
-                            entry.getValue(),
-                            entry.getValue(),
-                            action,
-                            "advanced preprocess"
-                    ));
+        for (var literal : rules.literalWords().entrySet()) {
+            String word = literal.getKey();
+            Matcher matcher = literal.getValue().matcher(message);
+            while (matcher.find()) {
+                if (contextAllows(message, matcher.start(), matcher.end(), word)) {
+                    return Optional.of(DetectionResult.of(DetectionType.LITERAL, matcher.group(), word, action, "literal"));
                 }
             }
         }
-
+        if (snapshot.advancedPreprocess()) {
+            var normalized = TextPreprocessor.advancedMapped(message);
+            for (var entry : rules.normalizedWords().entrySet()) {
+                int from = 0;
+                int index;
+                while ((index = normalized.text().indexOf(entry.getKey(), from)) >= 0) {
+                    int end = index + entry.getKey().length();
+                    if (contextAllows(normalized.text(), index, end, entry.getValue())) {
+                        String raw = normalized.originalSlice(message, index, end);
+                        return Optional.of(DetectionResult.of(DetectionType.LITERAL, raw, entry.getValue(), action, "advanced preprocess"));
+                    }
+                    from = index + 1;
+                }
+            }
+        }
         return Optional.empty();
     }
 
-    private Optional<DetectionResult> scanPinyin(String message, PluginConfig snapshot) {
-        if (!snapshot.pinyin().enabled() || pinyinIndex.isEmpty()) {
+    // These homophones are also ordinary noun particles/place names. Match a standalone
+    // token or a directed expletive, never an arbitrary substring such as 斑马的颜色.
+    private static boolean contextAllows(String text, int start, int end, String rule) {
+        if (!AMBIGUOUS_RULES.contains(rule)) return true;
+        boolean leftBoundary = start == 0 || !Character.isLetterOrDigit(text.codePointBefore(start));
+        boolean rightBoundary = end == text.length() || !Character.isLetterOrDigit(text.codePointAt(end));
+        if (leftBoundary && rightBoundary) return true;
+        if (GENERAL_TERMS.contains(rule)) {
+            String prefix = text.substring(Math.max(0, start - 3), start);
+            return prefix.endsWith("你") || prefix.endsWith("你是") || prefix.endsWith("你个")
+                    || prefix.endsWith("他") || prefix.endsWith("他是");
+        }
+        return start > 0 && "你他她它妳".indexOf(text.codePointBefore(start)) >= 0;
+    }
+
+    private Optional<DetectionResult> scanPinyin(String message, PluginConfig snapshot, State rules) {
+        if (!snapshot.pinyin().enabled() || rules.pinyinIndex().isEmpty()) {
             return Optional.empty();
         }
 
-        // Match each contiguous text token as a whole. Searching one flattened
-        // pinyin string with contains() lets a longer phrase such as "干嘛的"
-        // (ganmade) trigger the suffix rule "妈的" (made).
-        for (String token : TextPreprocessor.tokens(message, false)) {
-            if (!containsHan(token)) {
-                Set<String> originals = pinyinIndex.get(token);
+        Matcher tokens = TEXT_TOKEN.matcher(message);
+        int checks = 0;
+        while (tokens.find()) {
+            String raw = tokens.group();
+            String token = TextPreprocessor.basicLower(raw);
+            Set<String> variants = pinyinConverter.combinations(token, snapshot.pinyin().maxCombinations());
+            for (String variant : variants) {
+                Set<String> originals = rules.pinyinIndex().get(variant);
                 if (originals != null && !originals.isEmpty()) {
-                    return pinyinResult(token, token, originals.iterator().next(), snapshot);
+                    String original = originals.iterator().next();
+                    if (contextAllows(message, tokens.start(), tokens.end(), original)) {
+                        return pinyinResult(raw, variant, original, snapshot);
+                    }
                 }
-                continue;
             }
-
-            Set<String> tokenPinyin = pinyinConverter.combinations(token, snapshot.pinyin().maxCombinations());
-            for (String variant : tokenPinyin) {
-                Set<String> originals = pinyinIndex.get(variant);
-                if (originals == null || originals.isEmpty()) {
-                    continue;
+            if (!containsHan(token)) continue;
+            // Only strongly marked insults may match inside a longer Chinese token.
+            // Ordinary short homophones keep whole-token semantics.
+            int[] points = raw.codePoints().toArray();
+            for (int start = 0; start < points.length; start++) {
+                for (int length = 2; length <= 8 && start + length <= points.length; length++) {
+                    if (++checks > 256) return Optional.empty();
+                    String fragment = new String(points, start, length);
+                    for (String variant : pinyinConverter.combinations(fragment, snapshot.pinyin().maxCombinations())) {
+                        Set<String> originals = rules.pinyinIndex().get(variant);
+                        if (originals == null) continue;
+                        for (String original : originals) {
+                            if (original.codePoints().anyMatch(cp -> "逼屄肏操艹".indexOf(cp) >= 0)) {
+                                int rawStart = raw.offsetByCodePoints(0, start);
+                                int rawEnd = raw.offsetByCodePoints(rawStart, length);
+                                return pinyinResult(raw.substring(rawStart, rawEnd), variant, original, snapshot);
+                            }
+                        }
+                    }
                 }
-
-                String original = originals.iterator().next();
-                return pinyinResult(token, variant, original, snapshot);
             }
         }
         return Optional.empty();
@@ -219,8 +262,8 @@ public final class BannedWordManager implements AutoCloseable {
         return false;
     }
 
-    private Optional<DetectionResult> scanLevenshtein(String message, PluginConfig snapshot) {
-        if (!snapshot.levenshtein().enabled() || levenshteinWords.isEmpty()) {
+    private Optional<DetectionResult> scanLevenshtein(String message, PluginConfig snapshot, State rules) {
+        if (!snapshot.levenshtein().enabled() || rules.levenshteinWords().isEmpty()) {
             return Optional.empty();
         }
 
@@ -230,7 +273,7 @@ public final class BannedWordManager implements AutoCloseable {
             if (token.length() < 3) {
                 continue;
             }
-            for (String word : levenshteinWords) {
+            for (String word : rules.levenshteinWords()) {
                 int threshold = Levenshtein.adaptiveThreshold(word, snapshot.levenshtein().globalThreshold());
                 if (threshold <= 0 || token.equals(word) || Math.abs(token.length() - word.length()) > threshold) {
                     continue;
@@ -271,15 +314,15 @@ public final class BannedWordManager implements AutoCloseable {
         return List.copyOf(patterns);
     }
 
-    private Set<String> compileLiteralWords(List<String> words) {
-        LinkedHashSet<String> compiled = new LinkedHashSet<>();
+    private Map<String, Pattern> compileLiteralWords(List<String> words) {
+        LinkedHashMap<String, Pattern> compiled = new LinkedHashMap<>();
         for (String word : words) {
             String lower = TextPreprocessor.basicLower(word);
             if (!lower.isBlank()) {
-                compiled.add(lower);
+                compiled.put(lower, Pattern.compile(Pattern.quote(lower), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE));
             }
         }
-        return Set.copyOf(compiled);
+        return Collections.unmodifiableMap(compiled);
     }
 
     private Map<String, String> compileNormalizedWords(List<String> words) {
@@ -290,7 +333,7 @@ public final class BannedWordManager implements AutoCloseable {
                 compiled.put(normalized, word.toLowerCase(Locale.ROOT));
             }
         }
-        return Map.copyOf(compiled);
+        return Collections.unmodifiableMap(compiled);
     }
 
     private Map<String, Set<String>> compilePinyinIndex(PluginConfig snapshot) {
@@ -327,9 +370,9 @@ public final class BannedWordManager implements AutoCloseable {
     private static Map<String, Set<String>> deepCopy(Map<String, Set<String>> source) {
         LinkedHashMap<String, Set<String>> copy = new LinkedHashMap<>();
         for (Map.Entry<String, Set<String>> entry : source.entrySet()) {
-            copy.put(entry.getKey(), Set.copyOf(entry.getValue()));
+            copy.put(entry.getKey(), Collections.unmodifiableSet(new LinkedHashSet<>(entry.getValue())));
         }
-        return Map.copyOf(copy);
+        return Collections.unmodifiableMap(copy);
     }
 
     private static String replaceCaseInsensitive(String message, String target) {

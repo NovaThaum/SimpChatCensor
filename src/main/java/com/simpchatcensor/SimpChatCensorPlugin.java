@@ -58,7 +58,7 @@ public final class SimpChatCensorPlugin extends JavaPlugin {
         }
     }
 
-    public void reloadPlugin() {
+    public synchronized void reloadPlugin() {
         configManager.reload();
         var snapshot = configManager.getConfig();
         bannedWordManager.reload(snapshot);

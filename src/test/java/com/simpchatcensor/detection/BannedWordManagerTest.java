@@ -17,6 +17,103 @@ class BannedWordManagerTest {
     Path tempDir;
 
     @Test
+    void filtersAllMatchesAndRefusesToForwardEmoji() {
+        try (var manager = new BannedWordManager(Logger.getAnonymousLogger())) {
+            manager.reload(config(true, true, false, List.of("fuck", "shit"), tempDir, false, DetectionAction.FILTER));
+            String message = "fuck shit";
+            assertEquals("*** ***", manager.censor(message, manager.scan(message).orElseThrow()));
+            assertEquals("[内容已过滤]", manager.censor("fuck 🐎", manager.scan("fuck 🐎").orElseThrow()));
+            assertEquals("[内容已过滤]", manager.censor("fuck 192.168.1.1", manager.scan("fuck 192.168.1.1").orElseThrow()));
+            assertEquals("fuck", manager.scan("fuck shit").orElseThrow().rule());
+        }
+    }
+
+    @Test
+    void publishesRulesAndActionsTogetherDuringReload() throws Exception {
+        try (var manager = new BannedWordManager(Logger.getAnonymousLogger());
+             var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = config(true, false, false, List.of("alpha"), tempDir, false, DetectionAction.CANCEL);
+            var second = config(true, false, false, List.of("beta"), tempDir, false, DetectionAction.WARN);
+            manager.reload(first);
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var reloads = workers.submit(() -> {
+                start.await();
+                for (int i = 0; i < 150; i++) manager.reload(i % 2 == 0 ? second : first);
+                return null;
+            });
+            var scans = workers.submit(() -> {
+                start.await();
+                for (int i = 0; i < 1000; i++) {
+                    var result = manager.scan("alpha beta").orElseThrow();
+                    assertEquals(result.rule().equals("alpha") ? DetectionAction.CANCEL : DetectionAction.WARN, result.action());
+                }
+                return null;
+            });
+            start.countDown();
+            reloads.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            scans.get(15, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void oldSnapshotRemainsVisibleUntilCompilationCompletes() {
+        var duringCompile = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        Logger logger = new Logger("snapshot-test", null) {
+            @Override
+            public void warning(String message) {
+                duringCompile.get().run();
+            }
+        };
+        try (var manager = new BannedWordManager(logger)) {
+            manager.reload(config(true, false, false, List.of("alpha"), tempDir, true, DetectionAction.CANCEL));
+            duringCompile.set(() -> {
+                var result = manager.scan("alpha").orElseThrow();
+                assertEquals("alpha", result.rule());
+                assertEquals(DetectionAction.CANCEL, result.action());
+            });
+            manager.reload(config(true, false, false, List.of("["), tempDir, true, DetectionAction.WARN));
+            assertTrue(manager.scan("alpha").isEmpty());
+        }
+    }
+
+    @Test
+    void invalidAndZeroWidthRegexesCannotForwardUnfilteredContent() {
+        try (var manager = new BannedWordManager(Logger.getAnonymousLogger())) {
+            manager.reload(config(true, false, false, List.of("[", "(?=x)", "bad"), tempDir, true, DetectionAction.FILTER));
+            assertEquals("[内容已过滤]", manager.censor("x bad", manager.scan("x bad").orElseThrow()));
+            assertEquals("REGEX", manager.scan("bad").orElseThrow().type().name());
+        }
+    }
+
+    @Test
+    void locatesObfuscatedInputForPreciseReplacement() {
+        try (var manager = new BannedWordManager(Logger.getAnonymousLogger())) {
+            manager.reload(config(true, false, false, List.of("fuck", "网警卫"), tempDir));
+            for (String raw : List.of("fu\u200Bck", "f....uck", "ｆｕｃｋ", "网----警-卫")) {
+                var result = manager.scan("前文 " + raw + " 后文").orElseThrow();
+                assertEquals(raw, result.detectedText());
+                assertEquals("前文 *** 后文", manager.censor("前文 " + raw + " 后文", result));
+            }
+        }
+    }
+
+    @Test
+    void disambiguatesHomophoneRulesAndDetectsStrongInsultsInsideSentences() {
+        try (var manager = new BannedWordManager(Logger.getAnonymousLogger())) {
+            manager.reload(config(true, true, false, List.of("妈的", "嘛的", "麻的", "马的", "妈德", "马德", "傻逼", "垃圾", "作弊"), tempDir));
+            for (String text : List.of("你是干嘛的", "这是干嘛的", "斑马的颜色", "芝麻的香味", "马德里", "干 嘛 的", "清理垃圾", "请不要作弊")) {
+                assertTrue(manager.scan(text).isEmpty(), text);
+            }
+            for (String text : List.of("嘛的", "你嘛的", "你真是傻必啊", "İ傻必", "你是垃圾", "你作弊")) {
+                var result = manager.scan(text).orElseThrow();
+                assertTrue(text.contains(result.detectedText()));
+                assertEquals(DetectionAction.CANCEL, result.action());
+            }
+            assertEquals("傻逼", manager.scan("你真是傻必啊").orElseThrow().rule());
+        }
+    }
+
+    @Test
     void detectsLiteralAdvancedIpAndLevenshteinMatches() {
         BannedWordManager manager = new BannedWordManager(Logger.getAnonymousLogger());
         manager.reload(config(
@@ -137,7 +234,7 @@ class BannedWordManagerTest {
         assertEquals("🐎", result.detectedText());
         assertEquals("U+1F40E", result.rule());
         assertEquals(DetectionAction.CANCEL, result.action());
-        assertEquals("你***死了", manager.censor("你🐎死了", result));
+        assertEquals("[内容已过滤]", manager.censor("你🐎死了", result));
         assertEquals(DetectionType.LITERAL, manager.scan("违规词🐎").orElseThrow().type());
 
         BannedWordManager defaultLikeManager = new BannedWordManager(Logger.getAnonymousLogger());

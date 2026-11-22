@@ -12,6 +12,33 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IpDomainDetectorTest {
     @Test
+    void detectsCompressedIpv6AndCanonicalizesWhitelist() {
+        var detector = detector(List.of(), List.of());
+        String canonical = "2001:db8:0:0:0:0:0:1";
+        for (String input : List.of("2001:db8::1", "2001:0DB8:0000:0000:0000:0000:0000:0001", "2001:db8:0:0:0:0:0:1")) {
+            var result = detector.detectInMessage("join [" + input + "]").orElseThrow();
+            assertEquals(DetectionType.IP_ADDRESS, result.type());
+            assertEquals(input, result.detectedText());
+            assertEquals(canonical, result.rule());
+            assertEquals(DetectionAction.CANCEL, result.action());
+            assertTrue(detector(List.of("2001:db8::1"), List.of()).detectInMessage(input).isEmpty());
+        }
+        for (String input : List.of("12:30", "2001:db8:::1", "2001:db8::1::2", "2001:db8::gg", "1:2:3:4:5:6:7:8:9")) {
+            assertTrue(detector.detectInMessage(input).isEmpty(), input);
+        }
+        var mapped = detector.detectInMessage("[::ffff:192.0.2.1]").orElseThrow();
+        assertEquals("0:0:0:0:0:ffff:c000:201", mapped.rule());
+        assertTrue(detector(List.of("0:0:0:0:0:ffff:c000:201"), List.of()).detectInMessage("[::ffff:192.0.2.1]").isEmpty());
+    }
+
+    @Test
+    void countryAllowListTakesPrecedenceOverBlockList() {
+        var match = new GeoIpService.CountryMatch(java.util.Set.of("CN", "China"));
+        assertTrue(!IpDomainDetector.isCountryBlocked(match, List.of("CN"), List.of("CN")));
+        assertTrue(IpDomainDetector.isCountryBlocked(match, List.of("US"), List.of()));
+        assertTrue(IpDomainDetector.isCountryBlocked(match, List.of(), List.of("China")));
+    }
+    @Test
     void blocksEveryIpv4ByDefault() {
         IpDomainDetector detector = detector(
                 List.of(),

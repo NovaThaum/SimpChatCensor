@@ -9,6 +9,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class ConfigManagerTest {
     @Test
+    void upgradingVersionedLibrariesDoesNotRestoreRemovedWords() {
+        assertEquals(List.of("custom", "网警卫", "嘛的"), ConfigManager.mergeBannedWordsForUpgrade(
+                1, List.of("custom"), List.of("fuck", "网警卫", "嘛的")));
+        assertEquals(List.of("custom", "嘛的"), ConfigManager.mergeBannedWordsForUpgrade(
+                2, List.of("custom"), List.of("fuck", "网警卫", "嘛的")));
+        assertEquals(List.of("custom"), ConfigManager.mergeBannedWordsForUpgrade(
+                3, List.of("custom"), List.of("fuck", "网警卫", "嘛的")));
+        assertEquals(List.of("custom", "嘛的"), ConfigManager.mergeBannedWordsForUpgrade(
+                3, List.of("custom", "嘛的"), List.of("fuck", "网警卫", "嘛的")));
+    }
+    @Test
     void usesTheBuiltInCommandWhitelistWhenOlderConfigsDoNotContainTheKey() {
         assertEquals(
                 PluginConfig.DEFAULT_COMMAND_WHITELIST,

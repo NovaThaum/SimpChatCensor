@@ -33,7 +33,7 @@ public final class IpDomainDetector {
             "(" + IPV4_OCTET + "(?:" + IPV4_SEPARATOR + IPV4_OCTET + "){3})"
     );
     private static final Pattern IPV6_PATTERN = Pattern.compile(
-            "(?i)(?<![0-9a-f:])((?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4})(?![0-9a-f:])"
+            "(?i)(?<![\\p{L}\\p{N}:.%])([0-9a-f:.]{2,})(?![\\p{L}\\p{N}:.%])"
     );
     private static final Pattern DOMAIN_PATTERN = Pattern.compile(
             "(?i)(?<![\\p{L}\\p{N}])((?:" + DOMAIN_LABEL + DOMAIN_SEPARATOR + "){1," + MAX_DOMAIN_LABELS + "}"
@@ -76,7 +76,8 @@ public final class IpDomainDetector {
         if (config.checkIpv4() && mightContainIpv4(message)) {
             Matcher matcher = IPV4_PATTERN.matcher(message);
             while (matcher.find()) {
-                if (isEmbeddedIpv4Candidate(message, matcher.start(1), matcher.end(1))) {
+                if (isEmbeddedIpv4Candidate(message, matcher.start(1), matcher.end(1))
+                        || (config.checkIpv6() && isInsideIpv6(message, matcher.start(1), matcher.end(1)))) {
                     continue;
                 }
 
@@ -99,13 +100,14 @@ public final class IpDomainDetector {
             Matcher matcher = IPV6_PATTERN.matcher(message);
             while (matcher.find()) {
                 String ip = matcher.group(1);
-                if (isWhitelistedIp(ip)) {
+                String canonical = canonicalIpv6(ip);
+                if (canonical.isEmpty() || isWhitelistedIp(canonical)) {
                     continue;
                 }
                 return Optional.of(DetectionResult.of(
                         DetectionType.IP_ADDRESS,
                         ip,
-                        "ipv6",
+                        canonical,
                         action,
                         "IPv6 address"
                 ));
@@ -141,22 +143,13 @@ public final class IpDomainDetector {
             Optional<GeoIpService.CountryMatch> country = geoIpService.lookup(address);
             if (country.isPresent()) {
                 GeoIpService.CountryMatch match = country.get();
-                if (!config.allowedCountries().isEmpty() && !match.matchesAny(config.allowedCountries())) {
+                if (isCountryBlocked(match, config.allowedCountries(), config.blockedCountries())) {
                     return Optional.of(DetectionResult.of(
                             DetectionType.GEOIP_COUNTRY,
                             ip,
                             match.displayName(),
                             config.action(),
-                            "country is not in allowed list"
-                    ));
-                }
-                if (match.matchesAny(config.blockedCountries())) {
-                    return Optional.of(DetectionResult.of(
-                            DetectionType.GEOIP_COUNTRY,
-                            ip,
-                            match.displayName(),
-                            config.action(),
-                            "blocked country"
+                            config.allowedCountries().isEmpty() ? "blocked country" : "country is not in allowed list"
                     ));
                 }
             }
@@ -166,7 +159,8 @@ public final class IpDomainDetector {
     }
 
     private boolean isWhitelistedIp(String ip) {
-        if (exactIpWhitelist.contains(ip.toLowerCase(Locale.ROOT))) {
+        String comparable = ip.indexOf(':') >= 0 ? canonicalIpv6(ip) : ip.toLowerCase(Locale.ROOT);
+        if (exactIpWhitelist.contains(comparable)) {
             return true;
         }
         if (ip.indexOf(':') < 0) {
@@ -177,6 +171,45 @@ public final class IpDomainDetector {
             }
         }
         return false;
+    }
+
+    static boolean isCountryBlocked(GeoIpService.CountryMatch match, List<String> allowed, List<String> blocked) {
+        return allowed.isEmpty() ? match.matchesAny(blocked) : !match.matchesAny(allowed);
+    }
+
+    private static String canonicalIpv6(String input) {
+        // A colon-bearing numeric literal cannot trigger DNS resolution.
+        if (input.length() > 45 || input.chars().filter(c -> c == ':').count() < 2
+                || !input.matches("[0-9a-fA-F:.]+")) return "";
+        try {
+            InetAddress address = InetAddress.getByName(input);
+            if (address instanceof java.net.Inet6Address) return address.getHostAddress().toLowerCase(Locale.ROOT);
+            // Java represents IPv4-mapped IPv6 as Inet4Address; retain its IPv6 identity.
+            if (input.toLowerCase(Locale.ROOT).contains(":ffff:")) {
+                byte[] bytes = new byte[16];
+                bytes[10] = (byte) 0xff;
+                bytes[11] = (byte) 0xff;
+                System.arraycopy(address.getAddress(), 0, bytes, 12, 4);
+                return java.net.Inet6Address.getByAddress(null, bytes, -1).getHostAddress();
+            }
+        } catch (java.net.UnknownHostException ignored) {
+            // Reject invalid structures rather than matching a valid-looking suffix.
+        }
+        return "";
+    }
+
+    private static boolean isInsideIpv6(String message, int start, int end) {
+        if (start == 0 || message.charAt(start - 1) != ':') return false;
+        int left = start;
+        int right = end;
+        while (left > 0 && end - left <= 45 && isIpv6Character(message.charAt(left - 1))) left--;
+        while (right < message.length() && right - left <= 45 && isIpv6Character(message.charAt(right))) right++;
+        return !canonicalIpv6(message.substring(left, right)).isEmpty();
+    }
+
+    private static boolean isIpv6Character(char c) {
+        return c == ':' || c == '.' || (c >= '0' && c <= '9')
+                || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
     private boolean isWhitelistedDomain(String host) {
@@ -213,7 +246,9 @@ public final class IpDomainDetector {
         }
         for (String value : values) {
             if (value != null && !value.isBlank()) {
-                compiled.add(value.trim().toLowerCase(Locale.ROOT));
+                String entry = value.trim().toLowerCase(Locale.ROOT);
+                if (entry.indexOf(':') >= 0) entry = canonicalIpv6(entry);
+                if (!entry.isEmpty()) compiled.add(entry);
             }
         }
         return Set.copyOf(compiled);

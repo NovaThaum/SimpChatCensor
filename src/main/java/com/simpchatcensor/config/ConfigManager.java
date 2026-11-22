@@ -22,8 +22,24 @@ public final class ConfigManager {
     private static final int BUNDLED_BANNED_WORD_LIBRARY_VERSION = 3;
     private static final List<String> LEGACY_BUNDLED_BANNED_WORDS = List.of("fuck", "混蛋");
 
+    private static final java.util.Map<String, Integer> BUNDLED_WORD_VERSIONS = loadBundledWordVersions();
+
+    private static java.util.Map<String, Integer> loadBundledWordVersions() {
+        try (InputStream stream = ConfigManager.class.getClassLoader().getResourceAsStream("banned-word-history.yml")) {
+            if (stream == null) throw new IllegalStateException("Missing bundled banned-word history");
+            var yaml = YamlConfiguration.loadConfiguration(new InputStreamReader(stream, StandardCharsets.UTF_8));
+            var section = yaml.getConfigurationSection("introduced");
+            if (section == null) throw new IllegalStateException("Invalid bundled banned-word history");
+            java.util.Map<String, Integer> versions = new java.util.HashMap<>();
+            for (String word : section.getKeys(false)) versions.put(word.toLowerCase(Locale.ROOT), section.getInt(word));
+            return java.util.Map.copyOf(versions);
+        } catch (IOException exception) {
+            throw new IllegalStateException("Cannot load bundled banned-word history", exception);
+        }
+    }
+
     private final JavaPlugin plugin;
-    private PluginConfig config;
+    private volatile PluginConfig config;
     private YamlConfiguration messageBlacklist;
     private YamlConfiguration ipWhitelist;
 
@@ -31,7 +47,7 @@ public final class ConfigManager {
         this.plugin = plugin;
     }
 
-    public void reload() {
+    public synchronized void reload() {
         plugin.reloadConfig();
         FileConfiguration source = plugin.getConfig();
         boolean messageBlacklistExisted = dataFile(MESSAGE_BLACKLIST_FILE).isFile();
@@ -121,7 +137,7 @@ public final class ConfigManager {
         return config;
     }
 
-    public boolean addBannedWord(String word) {
+    public synchronized boolean addBannedWord(String word) {
         String cleaned = cleanValue(word);
         if (cleaned.isEmpty()) {
             return false;
@@ -140,7 +156,7 @@ public final class ConfigManager {
         return true;
     }
 
-    public boolean removeBannedWord(String word) {
+    public synchronized boolean removeBannedWord(String word) {
         String cleaned = cleanValue(word);
         List<String> words = new ArrayList<>(messageBlacklist.getStringList(BANNED_WORDS_PATH));
         boolean removed = words.removeIf(existing -> existing.equalsIgnoreCase(cleaned));
@@ -155,7 +171,7 @@ public final class ConfigManager {
         return true;
     }
 
-    public boolean addWhitelistEntry(String entry) {
+    public synchronized boolean addWhitelistEntry(String entry) {
         String cleaned = cleanValue(entry);
         if (cleaned.isEmpty()) {
             return false;
@@ -182,6 +198,35 @@ public final class ConfigManager {
             }
         } else {
             plugin.saveConfig();
+        }
+        reload();
+        return true;
+    }
+
+    public List<String> whitelistEntries() {
+        PluginConfig snapshot = getConfig();
+        List<String> entries = new ArrayList<>(snapshot.ipDomain().ipWhitelist());
+        entries.addAll(snapshot.ipDomain().domainWhitelist());
+        return List.copyOf(entries);
+    }
+
+    public synchronized boolean removeWhitelistEntry(String entry) {
+        String cleaned = cleanValue(entry);
+        boolean isIp = isIpEntry(cleaned);
+        if (!isIp) cleaned = DomainNormalizer.canonicalizeHost(cleaned);
+        if (cleaned.isEmpty()) return false;
+        FileConfiguration target = isIp ? ipWhitelist : plugin.getConfig();
+        String path = isIp ? IP_WHITELIST_PATH : "ip-domain-detection.domain-whitelist";
+        List<String> values = new ArrayList<>(target.getStringList(path));
+        String requested = cleaned;
+        if (!values.removeIf(value -> isIp ? value.equalsIgnoreCase(requested)
+                : DomainNormalizer.canonicalizeHost(value).equals(requested))) return false;
+        List<String> previous = target.getStringList(path);
+        target.set(path, values);
+        // Use the same checked persistence path for both files; never report success after an I/O failure.
+        if (!saveDataFile(target, isIp ? IP_WHITELIST_FILE : "config.yml")) {
+            target.set(path, previous);
+            return false;
         }
         reload();
         return true;
@@ -386,7 +431,7 @@ public final class ConfigManager {
         target.set(path, merged);
     }
 
-    private boolean saveDataFile(YamlConfiguration source, String fileName) {
+    private boolean saveDataFile(FileConfiguration source, String fileName) {
         try {
             source.save(dataFile(fileName));
             return true;
@@ -455,16 +500,13 @@ public final class ConfigManager {
             List<String> existing,
             List<String> bundled
     ) {
-        List<String> wordsToAdd = bundled;
-        if (currentVersion <= 0) {
-            wordsToAdd = bundled.stream()
-                    .filter(word -> {
-                        String cleaned = cleanValue(word);
-                        return !containsIgnoreCase(LEGACY_BUNDLED_BANNED_WORDS, cleaned)
-                                || containsIgnoreCase(existing, cleaned);
-                    })
-                    .toList();
-        }
+        List<String> wordsToAdd = bundled.stream().filter(word -> {
+            String cleaned = cleanValue(word);
+            int introduced = BUNDLED_WORD_VERSIONS.getOrDefault(cleaned.toLowerCase(Locale.ROOT),
+                    BUNDLED_BANNED_WORD_LIBRARY_VERSION);
+            if (currentVersion <= 0) return !containsIgnoreCase(LEGACY_BUNDLED_BANNED_WORDS, cleaned);
+            return introduced > currentVersion;
+        }).toList();
         return mergeBannedWords(existing, wordsToAdd);
     }
 

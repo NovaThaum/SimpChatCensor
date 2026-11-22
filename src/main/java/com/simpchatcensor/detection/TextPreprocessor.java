@@ -17,41 +17,71 @@ public final class TextPreprocessor {
     }
 
     public static String advanced(String input) {
-        if (input == null || input.isBlank()) {
-            return "";
+        return advancedMapped(input).text();
+    }
+
+    /** Every normalized UTF-16 unit retains its source interval for exact filtering. */
+    public record NormalizedText(String text, List<Integer> starts, List<Integer> ends) {
+        public String originalSlice(String original, int start, int end) {
+            return original.substring(starts.get(start), ends.get(end - 1));
         }
+    }
 
-        String normalized = Normalizer.normalize(input, Normalizer.Form.NFKD);
-        normalized = COMBINING_MARKS.matcher(normalized).replaceAll("");
-
-        StringBuilder builder = new StringBuilder(normalized.length());
-        for (int offset = 0; offset < normalized.length(); ) {
-            int codePoint = normalized.codePointAt(offset);
-            offset += Character.charCount(codePoint);
-            if (Character.isWhitespace(codePoint)) {
+    public static NormalizedText advancedMapped(String input) {
+        if (input == null || input.isEmpty()) {
+            return new NormalizedText("", List.of(), List.of());
+        }
+        StringBuilder source = new StringBuilder();
+        List<Integer> starts = new ArrayList<>();
+        List<Integer> ends = new ArrayList<>();
+        for (int offset = 0; offset < input.length();) {
+            int begin = offset;
+            int cp = input.codePointAt(offset);
+            offset += Character.charCount(cp);
+            String part = Normalizer.normalize(new String(Character.toChars(cp)), Normalizer.Form.NFKD);
+            part = COMBINING_MARKS.matcher(part).replaceAll("").toLowerCase(Locale.ROOT);
+            for (int i = 0; i < part.length(); i++) {
+                source.append(part.charAt(i));
+                starts.add(begin);
+                ends.add(offset);
+            }
+        }
+        StringBuilder output = new StringBuilder();
+        List<Integer> mappedStarts = new ArrayList<>();
+        List<Integer> mappedEnds = new ArrayList<>();
+        int preserveUntil = 0;
+        for (int offset = 0; offset < source.length();) {
+            int begin = offset;
+            int cp = source.codePointAt(offset);
+            offset += Character.charCount(cp);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp) || Character.getType(cp) == Character.FORMAT) {
                 continue;
             }
-
-            if (isSeparator(codePoint) && hasWordBefore(builder)) {
-                int nextOffset = offset;
-                int separators = 1;
-                while (nextOffset < normalized.length()) {
-                    int next = normalized.codePointAt(nextOffset);
-                    if (!isSeparator(next) || separators >= 3) {
+            if (begin >= preserveUntil && isSeparator(cp) && hasWordBefore(output)) {
+                int next = offset;
+                while (next < source.length()) {
+                    int following = source.codePointAt(next);
+                    if (!isSeparator(following) && !Character.isWhitespace(following)
+                            && !Character.isSpaceChar(following) && Character.getType(following) != Character.FORMAT) {
                         break;
                     }
-                    separators++;
-                    nextOffset += Character.charCount(next);
+                    next += Character.charCount(following);
                 }
-                if (nextOffset < normalized.length() && Character.isLetterOrDigit(normalized.codePointAt(nextOffset))) {
-                    offset = nextOffset;
+                if (next < source.length() && Character.isLetterOrDigit(source.codePointAt(next))) {
+                    offset = next;
                     continue;
                 }
+                // Do not rescan a trailing separator run for every character.
+                preserveUntil = next;
             }
-
-            builder.appendCodePoint(restoreLeet(codePoint));
+            String restored = new String(Character.toChars(restoreLeet(cp)));
+            output.append(restored);
+            for (int i = 0; i < restored.length(); i++) {
+                mappedStarts.add(starts.get(begin));
+                mappedEnds.add(ends.get(offset - 1));
+            }
         }
-        return builder.toString().toLowerCase(Locale.ROOT);
+        return new NormalizedText(output.toString(), List.copyOf(mappedStarts), List.copyOf(mappedEnds));
     }
 
     private static boolean hasWordBefore(StringBuilder builder) {

@@ -53,6 +53,11 @@ class PluginMetadataTest {
                 "™", "si冯", "网警卫", "嘛的", "麻的", "马的", "外挂出售", "低价代充"
         )));
         assertFalse(blacklist.getStringList("banned-words").contains("开挂"));
+        YamlConfiguration history = loadYamlResource("banned-word-history.yml");
+        for (String word : blacklist.getStringList("banned-words")) {
+            int introduced = history.getInt("introduced." + word);
+            assertTrue(introduced >= 1 && introduced <= blacklist.getInt("library-version"), word);
+        }
     }
 
     private YamlConfiguration loadYamlResource(String resourceName) throws IOException {
