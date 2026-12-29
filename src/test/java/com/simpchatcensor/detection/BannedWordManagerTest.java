@@ -86,6 +86,28 @@ class BannedWordManagerTest {
     }
 
     @Test
+    void filterReportsWhenContentCannotBeSafelyForwarded() {
+        try (var manager = new BannedWordManager(Logger.getAnonymousLogger())) {
+            manager.reload(config(
+                    true,
+                    false,
+                    false,
+                    List.of("fuck"),
+                    tempDir,
+                    false,
+                    DetectionAction.FILTER
+            ));
+            DetectionResult match = manager.scan("fuck").orElseThrow();
+
+            assertEquals(java.util.Optional.of("***"), manager.filter("fuck", match));
+            assertTrue(manager.filter("fuck 🐎", match).isEmpty());
+            assertTrue(manager.filter(null, match).isEmpty());
+            assertTrue(manager.filter("fuck", null).isEmpty());
+            assertEquals("[内容已过滤]", manager.censor("fuck 🐎", match));
+        }
+    }
+
+    @Test
     void locatesObfuscatedInputForPreciseReplacement() {
         try (var manager = new BannedWordManager(Logger.getAnonymousLogger())) {
             manager.reload(config(true, false, false, List.of("fuck", "网警卫"), tempDir));

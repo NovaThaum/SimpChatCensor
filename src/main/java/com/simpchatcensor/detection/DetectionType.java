@@ -1,5 +1,10 @@
 package com.simpchatcensor.detection;
 
+/**
+ * Detection categories exposed through the public integration API. The
+ * {@link #key()} values are stable identifiers used by events, commands and
+ * logs.
+ */
 public enum DetectionType {
     LITERAL("literal"),
     REGEX("regex"),

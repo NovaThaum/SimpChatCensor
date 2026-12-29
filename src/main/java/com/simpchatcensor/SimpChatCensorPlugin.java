@@ -1,5 +1,6 @@
 package com.simpchatcensor;
 
+import com.simpchatcensor.api.SimpChatCensorApi;
 import com.simpchatcensor.command.SccCommand;
 import com.simpchatcensor.config.ConfigManager;
 import com.simpchatcensor.detection.BannedWordManager;
@@ -10,6 +11,7 @@ import com.simpchatcensor.listener.ConnectionListener;
 import com.simpchatcensor.listener.SpamStateListener;
 import com.simpchatcensor.util.ViolationLogger;
 import org.bukkit.command.PluginCommand;
+import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
@@ -22,6 +24,8 @@ public final class SimpChatCensorPlugin extends JavaPlugin {
     private ViolationLogger violationLogger;
     private ActionExecutor actionExecutor;
     private SpamDetector spamDetector;
+    private ApiEventBridge eventBridge;
+    private SimpChatCensorApi api;
 
     @Override
     public void onEnable() {
@@ -32,14 +36,23 @@ public final class SimpChatCensorPlugin extends JavaPlugin {
         this.bannedWordManager = new BannedWordManager(getLogger());
         this.spamDetector = new SpamDetector();
         this.violationLogger = new ViolationLogger(getLogger());
+        this.eventBridge = new ApiEventBridge(this);
         this.actionExecutor = new ActionExecutor(
                 this,
                 () -> configManager.getConfig(),
                 bannedWordManager,
-                violationLogger
+                violationLogger,
+                eventBridge
         );
 
         reloadPlugin();
+        this.api = new SimpChatCensorApiImpl(bannedWordManager, spamDetector);
+        getServer().getServicesManager().register(
+                SimpChatCensorApi.class,
+                api,
+                this,
+                ServicePriority.Normal
+        );
         registerListeners();
         registerCommands();
         getLogger().info("SimpChatCensor enabled.");
@@ -47,6 +60,10 @@ public final class SimpChatCensorPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (api != null) {
+            getServer().getServicesManager().unregister(SimpChatCensorApi.class, api);
+            api = null;
+        }
         if (bannedWordManager != null) {
             bannedWordManager.close();
         }
@@ -82,15 +99,21 @@ public final class SimpChatCensorPlugin extends JavaPlugin {
 
     private void registerListeners() {
         getServer().getPluginManager().registerEvents(
-                new ChatListener(bannedWordManager, spamDetector, actionExecutor),
+                new ChatListener(bannedWordManager, spamDetector, actionExecutor, eventBridge),
                 this
         );
         getServer().getPluginManager().registerEvents(
-                new CommandListener(() -> configManager.getConfig(), bannedWordManager, spamDetector, actionExecutor),
+                new CommandListener(
+                        () -> configManager.getConfig(),
+                        bannedWordManager,
+                        spamDetector,
+                        actionExecutor,
+                        eventBridge
+                ),
                 this
         );
         getServer().getPluginManager().registerEvents(
-                new ConnectionListener(bannedWordManager, actionExecutor),
+                new ConnectionListener(bannedWordManager, actionExecutor, eventBridge),
                 this
         );
         getServer().getPluginManager().registerEvents(

@@ -1,6 +1,8 @@
 package com.simpchatcensor.listener;
 
 import com.simpchatcensor.ActionExecutor;
+import com.simpchatcensor.ApiEventBridge;
+import com.simpchatcensor.api.CensorSource;
 import com.simpchatcensor.config.PluginConfig;
 import com.simpchatcensor.detection.BannedWordManager;
 import com.simpchatcensor.detection.DetectionResult;
@@ -20,17 +22,20 @@ public final class CommandListener implements Listener {
     private final BannedWordManager bannedWordManager;
     private final SpamDetector spamDetector;
     private final ActionExecutor actionExecutor;
+    private final ApiEventBridge eventBridge;
 
     public CommandListener(
             Supplier<PluginConfig> configSupplier,
             BannedWordManager bannedWordManager,
             SpamDetector spamDetector,
-            ActionExecutor actionExecutor
+            ActionExecutor actionExecutor,
+            ApiEventBridge eventBridge
     ) {
         this.configSupplier = configSupplier;
         this.bannedWordManager = bannedWordManager;
         this.spamDetector = spamDetector;
         this.actionExecutor = actionExecutor;
+        this.eventBridge = eventBridge;
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -51,6 +56,10 @@ public final class CommandListener implements Listener {
             return;
         }
 
+        if (eventBridge.isPreCheckCancelled(player, command, CensorSource.COMMAND)) {
+            return;
+        }
+
         Optional<DetectionResult> interval = spamDetector.inspectCommandInterval(
                 player.getUniqueId(),
                 command
@@ -63,7 +72,7 @@ public final class CommandListener implements Listener {
                     filtered -> event.setCancelled(true),
                     () -> event.setCancelled(true),
                     false,
-                    "CMD"
+                    CensorSource.COMMAND
             );
             return;
         }
@@ -84,7 +93,7 @@ public final class CommandListener implements Listener {
                     },
                     () -> event.setCancelled(true),
                     true,
-                    "CMD"
+                    CensorSource.COMMAND
             );
             if (cancelled || event.isCancelled()) {
                 return;
@@ -101,7 +110,7 @@ public final class CommandListener implements Listener {
                         filtered -> event.setCancelled(true),
                         () -> event.setCancelled(true),
                         false,
-                        "CMD"
+                        CensorSource.COMMAND
                 ));
     }
 

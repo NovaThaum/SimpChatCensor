@@ -1,6 +1,8 @@
 package com.simpchatcensor.listener;
 
 import com.simpchatcensor.ActionExecutor;
+import com.simpchatcensor.ApiEventBridge;
+import com.simpchatcensor.api.CensorSource;
 import com.simpchatcensor.detection.BannedWordManager;
 import com.simpchatcensor.detection.DetectionResult;
 import com.simpchatcensor.detection.SpamDetector;
@@ -20,15 +22,18 @@ public final class ChatListener implements Listener {
     private final BannedWordManager bannedWordManager;
     private final SpamDetector spamDetector;
     private final ActionExecutor actionExecutor;
+    private final ApiEventBridge eventBridge;
 
     public ChatListener(
             BannedWordManager bannedWordManager,
             SpamDetector spamDetector,
-            ActionExecutor actionExecutor
+            ActionExecutor actionExecutor,
+            ApiEventBridge eventBridge
     ) {
         this.bannedWordManager = bannedWordManager;
         this.spamDetector = spamDetector;
         this.actionExecutor = actionExecutor;
+        this.eventBridge = eventBridge;
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -40,6 +45,10 @@ public final class ChatListener implements Listener {
         }
 
         String message = PLAIN_TEXT.serialize(event.message());
+        if (eventBridge.isPreCheckCancelled(player, message, CensorSource.CHAT)) {
+            return;
+        }
+
         SpamDetector.ChatInspection chatInspection = spamDetector.inspectChat(player.getUniqueId(), message);
         Optional<DetectionResult> spamResult = chatInspection.result();
         if (spamResult.isPresent()) {

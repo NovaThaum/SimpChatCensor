@@ -17,6 +17,7 @@ SimpChatCensor 是一个面向 Paper 1.21.4+ / Folia 26.1.2+ 的聊天与命令�
 - 聊天重复消息、随机后缀相似消息、连续重复片段和短时间长消息刷屏检测
 - 可配置的聊天/命令硬性最小间隔，防止外挂通过随机字符绕过刷屏规则
 - 内置中文/英文辱骂与作弊广告词库，并在升级时增量合并
+- 供其他插件接入的只读集成 API、检测前跳过事件和命中通知事件
 
 ## 构建
 
@@ -62,6 +63,67 @@ OP 默认拥有 `simpchatcensor.bypass`，会跳过聊天和命令内容检测�
 拥有 `simpchatcensor.bypass` 的玩家不受该限制。
 默认聊天消息最短间隔为 200 毫秒，受检命令保持 250 毫秒；已有配置不会被重载自动覆盖，升级后如需使用新默认值请手动修改 `config.yml`。
 插件首次启动时会生成 `plugins/SimpChatCensor/USAGE.md`，其中包含完整指令、权限和 Java 正则示例。
+
+## 插件集成 API
+
+从 3.2.0 起，SimpChatCensor 提供只读集成 API，当前 API 版本为 `1`。其他插件可在自己的
+`plugin.yml` 中声明 `depend: [SimpChatCensor]`（或按需使用 `softdepend`），并在 SimpChatCensor
+启用后通过 Bukkit 服务管理器获取：
+
+```java
+SimpChatCensorApi api = Bukkit.getServicesManager().load(SimpChatCensorApi.class);
+if (api == null) {
+    return; // SimpChatCensor 未启用
+}
+if (api.apiVersion() != SimpChatCensorApi.API_VERSION) {
+    // 按实际支持的 API 版本处理
+}
+```
+
+确认插件已启用时也可以调用 `SimpChatCensorApi.get()`；未启用或尚未注册 API 时会抛出
+`IllegalStateException`。使用 `softdepend` 的插件可调用 `SimpChatCensorApi.find()` 获取
+`Optional`，服务在插件启用时注册、禁用时注销。
+
+| 方法 | 作用 |
+| --- | --- |
+| `detect(String)` | 执行关键词/正则、IP/域名、拼音、编辑距离和 Emoji 内容检测，返回首个命中；不检查 bypass、命令白名单、刷屏历史或发送间隔，也不执行动作。 |
+| `detectRemoteAddress(InetAddress)` | 查询登录地址是否被 IP 白名单或 GeoIP 国家策略拦截。 |
+| `filter(String, DetectionResult)` | 仅当检测结果动作为 `FILTER` 时尝试安全替换；返回可继续发送的文本，无法安全替换时返回空。 |
+| `isBypassing(Player)` | 查询玩家是否拥有 `simpchatcensor.bypass` 权限；不触发预检查事件。 |
+| `clearPlayerState(UUID)` | 清除指定玩家的刷屏历史和聊天/命令共享活动时钟；不修改内容规则。 |
+| `apiVersion()` | 返回当前实现的 API 版本。 |
+
+`detect` 和 `filter` 不取消聊天、不处罚玩家、不写违规日志、不通知管理员，也不更新刷屏历史。
+返回的 `DetectionResult` 是不可变快照，类型和动作分别沿用 `DetectionType`、`DetectionAction`。
+
+### 事件
+
+- `SimpChatCensorPreCheckEvent`：可取消，在扫描前触发。取消后 SimpChatCensor 跳过本条内容的扫描、
+  记录、通知和动作，不更新刷屏历史或共享活动时钟，已有历史保持不变；它不会取消 Bukkit 的原聊天或
+  命令事件。拥有 bypass 的玩家、命令白名单中的命令不会触发该事件；登录地址检查没有 bypass 逻辑。
+- `SimpChatCensorViolationEvent`：不可取消的只读通知，在命中被记录后、动作执行前触发。内容检测、
+  刷屏检测和登录 GeoIP 命中都会触发；`DetectionResult` 中的动作是配置动作，`FILTER` 仍可能因无法
+  安全替换而最终取消。
+
+事件对象提供 `getPlayer()`、`getContent()`、`getSource()`；违规事件额外提供 `getDetection()`。
+事件中的聊天内容为序列化后的纯文本，命令包含前导 `/`，登录内容为远程 IP 字符串。
+聊天来源的事件在异步聊天线程触发（`isAsynchronous()` 为 `true`），命令和登录来源在同步线程触发。
+监听器必须快速返回，不能阻塞聊天线程；访问世界、实体、方块或玩家数据时请遵守 Paper/Folia 的线程归属，
+必要时调度回对应线程。
+
+例如，只让私聊频道跳过 SimpChatCensor 检测：
+
+```java
+@EventHandler
+public void onPreCheck(SimpChatCensorPreCheckEvent event) {
+    if (event.getSource() == CensorSource.CHAT && isPrivateChannel(event.getPlayer())) {
+        event.setCancelled(true);
+    }
+}
+```
+
+该 API 是只读兼容接口，不提供运行时注册检测规则或直接执行处罚的方法。动态添加词条仍应使用
+`/scc add` 或修改 `message-blacklist.yml` 后重载；需要按玩家跳过时优先使用 bypass 权限或预检查事件。
 
 ## 配置文件
 
@@ -122,6 +184,16 @@ GeoIP 只用于玩家登录 IP 的国家/地区限制。它适合遭遇特定地
 
 拼音模糊匹配默认开启。普通同音词按连续词段完整匹配；包含明确辱骂字形的规则还支持有限的句内片段匹配，例如“你真是傻必啊”。
 旧版本已经生成过配置文件的服务器，需要确认 `fuzzy-pinyin.enabled` 是 `true`。
+
+## 3.2.0 插件集成 API
+
+- 新增 `SimpChatCensorApi`，通过 Bukkit 服务管理器注册，提供内容检测、登录地址查询、安全过滤预览、
+  bypass 查询和刷屏状态清理；查询不会取消消息、执行动作、写日志或更新刷屏历史。
+- 新增可取消的 `SimpChatCensorPreCheckEvent`，让其他插件在聊天、受检命令或登录地址扫描前整条跳过；
+  取消不会影响原有刷屏历史或共享活动时钟。
+- 新增只读的 `SimpChatCensorViolationEvent`，在内容、刷屏或登录 GeoIP 命中被记录后通知其他插件。
+- 新增独立于插件版本的 API 版本号；服务随插件启用注册、禁用注销。现有检测顺序、动作、日志和刷屏
+  状态语义保持不变。
 
 ## 3.1.0 检测与管理改进
 

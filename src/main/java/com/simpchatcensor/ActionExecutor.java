@@ -1,5 +1,6 @@
 package com.simpchatcensor;
 
+import com.simpchatcensor.api.CensorSource;
 import com.simpchatcensor.config.DetectionAction;
 import com.simpchatcensor.config.PluginConfig;
 import com.simpchatcensor.detection.BannedWordManager;
@@ -14,6 +15,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -22,17 +24,20 @@ public final class ActionExecutor {
     private final Supplier<PluginConfig> configSupplier;
     private final BannedWordManager bannedWordManager;
     private final ViolationLogger violationLogger;
+    private final ApiEventBridge eventBridge;
 
     public ActionExecutor(
             JavaPlugin plugin,
             Supplier<PluginConfig> configSupplier,
             BannedWordManager bannedWordManager,
-            ViolationLogger violationLogger
+            ViolationLogger violationLogger,
+            ApiEventBridge eventBridge
     ) {
         this.plugin = plugin;
         this.configSupplier = configSupplier;
         this.bannedWordManager = bannedWordManager;
         this.violationLogger = violationLogger;
+        this.eventBridge = eventBridge;
     }
 
     public boolean applyTextAction(
@@ -43,7 +48,7 @@ public final class ActionExecutor {
             Runnable cancel,
             boolean allowFilter
     ) {
-        return applyTextAction(player, originalText, result, replaceText, cancel, allowFilter, "CHAT");
+        return applyTextAction(player, originalText, result, replaceText, cancel, allowFilter, CensorSource.CHAT);
     }
 
     public boolean applyTextAction(
@@ -53,7 +58,7 @@ public final class ActionExecutor {
             Consumer<String> replaceText,
             Runnable cancel,
             boolean allowFilter,
-            String source
+            CensorSource source
     ) {
         PluginConfig config = configSupplier.get();
         record(player, result, originalText, source);
@@ -70,9 +75,9 @@ public final class ActionExecutor {
                 yield false;
             }
             case FILTER -> {
-                String filtered = bannedWordManager.censor(originalText, result);
-                if (allowFilter && !filtered.equals("[内容已过滤]")) {
-                    replaceText.accept(filtered);
+                Optional<String> filtered = bannedWordManager.filter(originalText, result);
+                if (allowFilter && filtered.isPresent()) {
+                    replaceText.accept(filtered.orElseThrow());
                     yield false;
                 }
                 cancel.run();
@@ -93,26 +98,25 @@ public final class ActionExecutor {
     }
 
     public void record(Player player, DetectionResult result, String originalText) {
-        record(player, result, originalText, "CHAT");
+        record(player, result, originalText, CensorSource.CHAT);
     }
 
-    public void record(Player player, DetectionResult result, String originalText, String source) {
+    public void record(Player player, DetectionResult result, String originalText, CensorSource source) {
         PluginConfig config = configSupplier.get();
-        violationLogger.logAsync(config, player, result, originalText, source);
-        if (!config.notifyStaff()) {
-            return;
+        violationLogger.logAsync(config, player, result, originalText, source.logLabel());
+        if (config.notifyStaff()) {
+            Component message = ColorUtil.component(config.staffMessage(), placeholders(player, result));
+            SchedulerUtil.runGlobal(plugin, () -> {
+                for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
+                    SchedulerUtil.runForPlayer(plugin, onlinePlayer, () -> {
+                        if (onlinePlayer.isOnline() && onlinePlayer.hasPermission("simpchatcensor.notify")) {
+                            onlinePlayer.sendMessage(message);
+                        }
+                    });
+                }
+            });
         }
-
-        Component message = ColorUtil.component(config.staffMessage(), placeholders(player, result));
-        SchedulerUtil.runGlobal(plugin, () -> {
-            for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
-                SchedulerUtil.runForPlayer(plugin, onlinePlayer, () -> {
-                    if (onlinePlayer.isOnline() && onlinePlayer.hasPermission("simpchatcensor.notify")) {
-                        onlinePlayer.sendMessage(message);
-                    }
-                });
-            }
-        });
+        eventBridge.fireViolation(player, originalText, source, result);
     }
 
     public void warn(Player player, PluginConfig config) {

@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 public final class BannedWordManager implements AutoCloseable {
+    private static final String FILTERED_PLACEHOLDER = "[内容已过滤]";
     private static final Pattern TEXT_TOKEN = Pattern.compile("[\\p{L}\\p{N}]+");
     private static final Set<String> AMBIGUOUS_RULES = Set.of("嘛的", "麻的", "马的", "妈德", "马德", "垃圾", "作弊");
     private static final Set<String> GENERAL_TERMS = Set.of("垃圾", "作弊");
@@ -93,22 +94,32 @@ public final class BannedWordManager implements AutoCloseable {
     }
 
     public String censor(String message, DetectionResult result) {
+        return filter(message, result).orElse(FILTERED_PLACEHOLDER);
+    }
+
+    /**
+     * Attempts to replace every remaining match using the filter action's
+     * semantics. Returns empty when the original text cannot be safely
+     * forwarded; the caller must then cancel the content.
+     */
+    public Optional<String> filter(String message, DetectionResult result) {
+        if (message == null || result == null) return Optional.empty();
         lifecycle.readLock().lock();
         try {
             // Emoji remains a mandatory cancellation even when an earlier rule matched.
-            if (emojiDetector.detect(message).isPresent()) return "[内容已过滤]";
+            if (emojiDetector.detect(message).isPresent()) return Optional.empty();
             String filtered = message;
             DetectionResult current = result;
             for (int i = 0; i < 128; i++) {
                 String next = replaceCaseInsensitive(filtered, current.detectedText());
-                if (next.equals(filtered)) return "[内容已过滤]";
+                if (next.equals(filtered)) return Optional.empty();
                 filtered = next;
                 Optional<DetectionResult> remaining = scan(filtered, state);
-                if (remaining.isEmpty()) return filtered;
+                if (remaining.isEmpty()) return Optional.of(filtered);
                 current = remaining.orElseThrow();
-                if (current.action() != DetectionAction.FILTER) return "[内容已过滤]";
+                if (current.action() != DetectionAction.FILTER) return Optional.empty();
             }
-            return "[内容已过滤]";
+            return Optional.empty();
         } finally {
             lifecycle.readLock().unlock();
         }
