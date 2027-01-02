@@ -18,12 +18,15 @@ import java.util.Objects;
  * To suppress a message before scanning, listen to
  * {@link SimpChatCensorPreCheckEvent} instead.</p>
  *
- * <p>The event is asynchronous for {@link CensorSource#CHAT}, matching
- * {@code AsyncChatEvent}, and synchronous for {@link CensorSource#COMMAND} and
- * {@link CensorSource#LOGIN}. Listeners must be fast, must not block, and must
- * follow Paper/Folia thread-ownership rules when touching world or player
- * state. Chat content is serialized plain text; command content includes its
- * leading slash; login content is the remote IP address string. Exceptions
+ * <p>The event's threading mirrors the triggering platform event. Chat checks
+ * follow {@code AsyncChatEvent#isAsynchronous()}: they are asynchronous for
+ * normal chat packets but synchronous when another plugin triggers chat on the
+ * server thread (a region thread on Folia), for example via
+ * {@link Player#chat(String)}. Command and login checks are synchronous.
+ * Listeners must check {@link #isAsynchronous()}, must be fast, must not block,
+ * and must follow Paper/Folia thread-ownership rules when touching world or
+ * player state. Chat content is serialized plain text; command content includes
+ * its leading slash; login content is the remote IP address string. Exceptions
  * thrown by listeners are handled by Bukkit's event system and do not change
  * SimpChatCensor's action.</p>
  *
@@ -38,6 +41,14 @@ public final class SimpChatCensorViolationEvent extends Event {
     private final DetectionResult detection;
 
     /**
+     * Creates an event whose threading follows
+     * {@code source.isAsynchronous()}.
+     *
+     * <p>Use this constructor for command and login sources. Chat checks should
+     * use {@link #SimpChatCensorViolationEvent(Player, String, CensorSource, DetectionResult, boolean)}
+     * with the triggering chat event's threading, because
+     * {@code AsyncChatEvent} can be synchronous when a plugin triggers chat.</p>
+     *
      * @param player player that triggered the violation
      * @param content original chat message, command including its leading slash,
      *        or login IP address
@@ -50,7 +61,29 @@ public final class SimpChatCensorViolationEvent extends Event {
             CensorSource source,
             DetectionResult detection
     ) {
-        super(Objects.requireNonNull(source, "source").isAsynchronous());
+        this(player, content, source, detection,
+                Objects.requireNonNull(source, "source").isAsynchronous());
+    }
+
+    /**
+     * Creates an event with an explicit threading flag.
+     *
+     * @param player player that triggered the violation
+     * @param content original chat message, command including its leading slash,
+     *        or login IP address
+     * @param source pipeline that detected the violation
+     * @param detection immutable detection result
+     * @param async whether the triggering platform event is asynchronous
+     * @since 3.2.1
+     */
+    public SimpChatCensorViolationEvent(
+            Player player,
+            String content,
+            CensorSource source,
+            DetectionResult detection,
+            boolean async
+    ) {
+        super(async);
         this.player = Objects.requireNonNull(player, "player");
         this.content = content == null ? "" : content;
         this.source = Objects.requireNonNull(source, "source");

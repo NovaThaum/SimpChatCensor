@@ -39,13 +39,14 @@ public final class ChatListener implements Listener {
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onAsyncChat(AsyncChatEvent event) {
         Player player = event.getPlayer();
+        boolean async = event.isAsynchronous();
         if (player.hasPermission("simpchatcensor.bypass")) {
             spamDetector.clear(player.getUniqueId());
             return;
         }
 
         String message = PLAIN_TEXT.serialize(event.message());
-        if (eventBridge.isPreCheckCancelled(player, message, CensorSource.CHAT)) {
+        if (eventBridge.isPreCheckCancelled(player, message, CensorSource.CHAT, async)) {
             return;
         }
 
@@ -58,7 +59,9 @@ public final class ChatListener implements Listener {
                     spamResult.orElseThrow(),
                     filtered -> event.message(Component.text(filtered)),
                     () -> event.setCancelled(true),
-                    false
+                    false,
+                    CensorSource.CHAT,
+                    async
             );
             return;
         }
@@ -72,7 +75,9 @@ public final class ChatListener implements Listener {
                     detectionResult,
                     filtered -> event.message(Component.text(filtered)),
                     () -> event.setCancelled(true),
-                    true
+                    true,
+                    CensorSource.CHAT,
+                    async
             );
             if (cancelled || event.isCancelled()) {
                 return;
@@ -88,7 +93,9 @@ public final class ChatListener implements Listener {
                         detectionResult,
                         filtered -> event.message(Component.text(filtered)),
                         () -> event.setCancelled(true),
-                        false
+                        false,
+                        CensorSource.CHAT,
+                        async
                 ));
     }
 }

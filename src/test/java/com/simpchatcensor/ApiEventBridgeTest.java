@@ -51,6 +51,22 @@ class ApiEventBridgeTest {
     }
 
     @Test
+    void preCheckUsesExplicitSynchronousThreadingForChat() {
+        AtomicReference<Event> called = new AtomicReference<>();
+        ApiEventBridge bridge = new ApiEventBridge(called::set);
+
+        assertFalse(bridge.isPreCheckCancelled(
+                TestPlayers.player(false),
+                "hello",
+                CensorSource.CHAT,
+                false
+        ));
+        SimpChatCensorPreCheckEvent event = (SimpChatCensorPreCheckEvent) called.get();
+        assertEquals(CensorSource.CHAT, event.getSource());
+        assertFalse(event.isAsynchronous());
+    }
+
+    @Test
     void forwardsViolationDetailsToListeners() {
         Player player = TestPlayers.player(false);
         DetectionResult detection = DetectionResult.of(
@@ -69,6 +85,27 @@ class ApiEventBridgeTest {
         assertSame(player, event.getPlayer());
         assertEquals("/msg bad", event.getContent());
         assertEquals(CensorSource.COMMAND, event.getSource());
+        assertSame(detection, event.getDetection());
+        assertFalse(event.isAsynchronous());
+    }
+
+    @Test
+    void violationUsesExplicitSynchronousThreadingForChat() {
+        Player player = TestPlayers.player(false);
+        DetectionResult detection = DetectionResult.of(
+                DetectionType.LITERAL,
+                "bad",
+                "bad",
+                DetectionAction.CANCEL,
+                "literal"
+        );
+        AtomicReference<Event> called = new AtomicReference<>();
+        ApiEventBridge bridge = new ApiEventBridge(called::set);
+
+        bridge.fireViolation(player, "bad", CensorSource.CHAT, detection, false);
+
+        SimpChatCensorViolationEvent event = (SimpChatCensorViolationEvent) called.get();
+        assertEquals(CensorSource.CHAT, event.getSource());
         assertSame(detection, event.getDetection());
         assertFalse(event.isAsynchronous());
     }

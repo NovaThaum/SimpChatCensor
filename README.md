@@ -107,9 +107,10 @@ if (api.apiVersion() != SimpChatCensorApi.API_VERSION) {
 
 事件对象提供 `getPlayer()`、`getContent()`、`getSource()`；违规事件额外提供 `getDetection()`。
 事件中的聊天内容为序列化后的纯文本，命令包含前导 `/`，登录内容为远程 IP 字符串。
-聊天来源的事件在异步聊天线程触发（`isAsynchronous()` 为 `true`），命令和登录来源在同步线程触发。
-监听器必须快速返回，不能阻塞聊天线程；访问世界、实体、方块或玩家数据时请遵守 Paper/Folia 的线程归属，
-必要时调度回对应线程。
+聊天来源事件的线程与触发的 `AsyncChatEvent` 一致：普通聊天数据包在异步线程触发，`isAsynchronous()`
+为 `true`；其他插件在服务端线程（Folia 为区域线程）调用 `Player#chat` 等方式同步触发聊天时，预检和违规事件
+也会同步触发，`isAsynchronous()` 为 `false`。命令和登录来源始终在同步线程触发。监听器必须快速返回，不能阻塞
+事件线程，应先检查 `isAsynchronous()` 再决定如何访问玩家或世界状态，并遵守 Paper/Folia 的线程归属，必要时调度回对应线程。
 
 例如，只让私聊频道跳过 SimpChatCensor 检测：
 
@@ -184,6 +185,14 @@ GeoIP 只用于玩家登录 IP 的国家/地区限制。它适合遭遇特定地
 
 拼音模糊匹配默认开启。普通同音词按连续词段完整匹配；包含明确辱骂字形的规则还支持有限的句内片段匹配，例如“你真是傻必啊”。
 旧版本已经生成过配置文件的服务器，需要确认 `fuzzy-pinyin.enabled` 是 `true`。
+
+## 3.2.1 修复同步聊天事件异常
+
+- 修复其他插件同步触发聊天（例如 BedWars `/shout` 调用 `Player#chat`）时，
+  `SimpChatCensorPreCheckEvent` 与 `SimpChatCensorViolationEvent` 被错误标记为异步事件，导致 Paper 抛出
+  `IllegalStateException: SimpChatCensorPreCheckEvent may only be triggered asynchronously` 并中断聊天检测的问题。
+- 聊天来源的预检与违规事件现在跟随触发它们的 `AsyncChatEvent#isAsynchronous()`；监听器应检查
+  `isAsynchronous()`，不要假设所有聊天来源事件都在异步线程触发。命令和登录来源仍为同步事件。
 
 ## 3.2.0 插件集成 API
 

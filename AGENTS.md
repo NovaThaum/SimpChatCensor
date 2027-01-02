@@ -26,8 +26,10 @@
 
 ## Folia 与并发
 
-- `AsyncChatEvent` 是异步入口。检测链只处理字符串、不可变配置和已编译规则，不得访问世界、
-  实体、方块、库存或其他有区域线程所有权的 Bukkit 状态。
+- `AsyncChatEvent` 通常是异步入口，但其他插件通过 `Player#chat` 等方式触发时可能同步执行
+  （`isAsynchronous()` 为 `false`）。检测链只处理字符串、不可变配置和已编译规则，不得访问世界、
+  实体、方块、库存或其他有区域线程所有权的 Bukkit 状态；预检和违规事件必须沿用触发事件的
+  `isAsynchronous()` 标志。
 - 玩家操作通过 `SchedulerUtil.runForPlayer(...)` 回到实体调度器；全局操作通过
   `SchedulerUtil.runGlobal(...)`。不得在新代码中直接调用 Bukkit scheduler 绕过该边界。
 - 枚举在线玩家后如需操作玩家，应为每名玩家进入实体调度器，不能把全局调度器当作任意实体线程。

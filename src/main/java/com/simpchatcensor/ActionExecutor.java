@@ -15,6 +15,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -60,8 +61,30 @@ public final class ActionExecutor {
             boolean allowFilter,
             CensorSource source
     ) {
+        return applyTextAction(
+                player,
+                originalText,
+                result,
+                replaceText,
+                cancel,
+                allowFilter,
+                source,
+                Objects.requireNonNull(source, "source").isAsynchronous()
+        );
+    }
+
+    public boolean applyTextAction(
+            Player player,
+            String originalText,
+            DetectionResult result,
+            Consumer<String> replaceText,
+            Runnable cancel,
+            boolean allowFilter,
+            CensorSource source,
+            boolean async
+    ) {
         PluginConfig config = configSupplier.get();
-        record(player, result, originalText, source);
+        record(player, result, originalText, source, async);
 
         DetectionAction action = result.action() == null ? config.defaultAction() : result.action();
         if (action == DetectionAction.WARN && bannedWordManager.containsEmoji(originalText)) {
@@ -102,6 +125,17 @@ public final class ActionExecutor {
     }
 
     public void record(Player player, DetectionResult result, String originalText, CensorSource source) {
+        record(player, result, originalText, source,
+                Objects.requireNonNull(source, "source").isAsynchronous());
+    }
+
+    public void record(
+            Player player,
+            DetectionResult result,
+            String originalText,
+            CensorSource source,
+            boolean async
+    ) {
         PluginConfig config = configSupplier.get();
         violationLogger.logAsync(config, player, result, originalText, source.logLabel());
         if (config.notifyStaff()) {
@@ -116,7 +150,7 @@ public final class ActionExecutor {
                 }
             });
         }
-        eventBridge.fireViolation(player, originalText, source, result);
+        eventBridge.fireViolation(player, originalText, source, result, async);
     }
 
     public void warn(Player player, PluginConfig config) {

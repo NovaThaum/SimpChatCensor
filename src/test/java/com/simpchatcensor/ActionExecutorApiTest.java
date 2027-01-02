@@ -67,6 +67,42 @@ class ActionExecutorApiTest {
     }
 
     @Test
+    void recordUsesExplicitSynchronousThreadingForChat() {
+        Player player = TestPlayers.player(false);
+        DetectionResult detection = DetectionResult.of(
+                DetectionType.LITERAL,
+                "bad",
+                "bad",
+                DetectionAction.CANCEL,
+                "literal"
+        );
+        AtomicReference<Event> called = new AtomicReference<>();
+        ApiEventBridge bridge = new ApiEventBridge(called::set);
+
+        try (ViolationLogger logger = new ViolationLogger(Logger.getAnonymousLogger())) {
+            ActionExecutor executor = new ActionExecutor(
+                    null,
+                    () -> TestConfigs.config(
+                            DetectionAction.CANCEL,
+                            true,
+                            List.of("bad"),
+                            tempDir
+                    ),
+                    null,
+                    logger,
+                    bridge
+            );
+
+            executor.record(player, detection, "bad", CensorSource.CHAT, false);
+        }
+
+        SimpChatCensorViolationEvent event = (SimpChatCensorViolationEvent) called.get();
+        assertEquals(CensorSource.CHAT, event.getSource());
+        assertSame(detection, event.getDetection());
+        assertFalse(event.isAsynchronous());
+    }
+
+    @Test
     void filterActionFiresViolationEventBeforeReplacingContent() {
         Player player = TestPlayers.player(false);
         PluginConfig config = TestConfigs.config(

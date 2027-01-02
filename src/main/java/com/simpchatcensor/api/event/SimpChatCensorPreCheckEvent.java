@@ -24,12 +24,15 @@ import java.util.Objects;
  * matched by {@code command-whitelist} are skipped before this event. Login
  * address checks do not consult the bypass permission.</p>
  *
- * <p>The event is asynchronous for {@link CensorSource#CHAT}, matching
- * {@code AsyncChatEvent}, and synchronous for {@link CensorSource#COMMAND} and
- * {@link CensorSource#LOGIN}. Listeners must not block the event thread and
- * must follow Paper/Folia thread-ownership rules when touching world or player
- * state. Chat content is serialized plain text; command content includes its
- * leading slash; login content is the remote IP address string.</p>
+ * <p>The event's threading mirrors the triggering platform event. Chat checks
+ * follow {@code AsyncChatEvent#isAsynchronous()}: they are asynchronous for
+ * normal chat packets but synchronous when another plugin triggers chat on the
+ * server thread (a region thread on Folia), for example via
+ * {@link Player#chat(String)}. Command and login checks are synchronous.
+ * Listeners must check {@link #isAsynchronous()}, must not block the event
+ * thread and must follow Paper/Folia thread-ownership rules when touching
+ * world or player state. Chat content is serialized plain text; command content
+ * includes its leading slash; login content is the remote IP address string.</p>
  *
  * @since 3.2.0
  */
@@ -42,13 +45,40 @@ public final class SimpChatCensorPreCheckEvent extends Event implements Cancella
     private boolean cancelled;
 
     /**
+     * Creates an event whose threading follows
+     * {@code source.isAsynchronous()}.
+     *
+     * <p>Use this constructor for command and login sources. Chat checks should
+     * use {@link #SimpChatCensorPreCheckEvent(Player, String, CensorSource, boolean)}
+     * with the triggering chat event's threading, because
+     * {@code AsyncChatEvent} can be synchronous when a plugin triggers chat.</p>
+     *
      * @param player player whose content is being checked
      * @param content raw chat message, command including its leading slash, or
      *        login IP address
      * @param source pipeline that is about to check the content
      */
     public SimpChatCensorPreCheckEvent(Player player, String content, CensorSource source) {
-        super(Objects.requireNonNull(source, "source").isAsynchronous());
+        this(player, content, source, Objects.requireNonNull(source, "source").isAsynchronous());
+    }
+
+    /**
+     * Creates an event with an explicit threading flag.
+     *
+     * @param player player whose content is being checked
+     * @param content raw chat message, command including its leading slash, or
+     *        login IP address
+     * @param source pipeline that is about to check the content
+     * @param async whether the triggering platform event is asynchronous
+     * @since 3.2.1
+     */
+    public SimpChatCensorPreCheckEvent(
+            Player player,
+            String content,
+            CensorSource source,
+            boolean async
+    ) {
+        super(async);
         this.player = Objects.requireNonNull(player, "player");
         this.content = content == null ? "" : content;
         this.source = Objects.requireNonNull(source, "source");

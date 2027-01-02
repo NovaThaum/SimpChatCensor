@@ -23,9 +23,12 @@ public enum CensorSource {
     }
 
     /**
-     * Returns whether this pipeline runs on an asynchronous thread.
-     * {@code AsyncChatEvent} is asynchronous; command and login processing are
-     * synchronous.
+     * Returns the default asynchronous flag for this source, used when an event
+     * is created without an explicit threading flag. Chat is normally
+     * asynchronous, but {@code AsyncChatEvent} can be triggered synchronously by
+     * another plugin calling {@code Player#chat}; runtime chat events therefore
+     * follow {@code AsyncChatEvent#isAsynchronous()} instead of this default.
+     * Command and login processing are synchronous.
      */
     public boolean isAsynchronous() {
         return this == CHAT;

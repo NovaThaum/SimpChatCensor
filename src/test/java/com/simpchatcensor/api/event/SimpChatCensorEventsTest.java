@@ -60,4 +60,34 @@ class SimpChatCensorEventsTest {
         assertEquals(detection, chat.getDetection());
         assertNotNull(SimpChatCensorViolationEvent.getHandlerList());
     }
+
+    @Test
+    void explicitThreadingOverridesTheSourceDefault() {
+        Player player = TestPlayers.player(false);
+        DetectionResult detection = DetectionResult.of(
+                DetectionType.LITERAL,
+                "bad",
+                "bad",
+                DetectionAction.CANCEL,
+                "literal"
+        );
+
+        SimpChatCensorPreCheckEvent syncChat = new SimpChatCensorPreCheckEvent(
+                player, "bad", CensorSource.CHAT, false
+        );
+        SimpChatCensorPreCheckEvent asyncChat = new SimpChatCensorPreCheckEvent(
+                player, "bad", CensorSource.CHAT, true
+        );
+        SimpChatCensorViolationEvent syncViolation = new SimpChatCensorViolationEvent(
+                player, "bad", CensorSource.CHAT, detection, false
+        );
+        SimpChatCensorViolationEvent asyncViolation = new SimpChatCensorViolationEvent(
+                player, "bad", CensorSource.CHAT, detection, true
+        );
+
+        assertFalse(syncChat.isAsynchronous());
+        assertTrue(asyncChat.isAsynchronous());
+        assertFalse(syncViolation.isAsynchronous());
+        assertTrue(asyncViolation.isAsynchronous());
+    }
 }

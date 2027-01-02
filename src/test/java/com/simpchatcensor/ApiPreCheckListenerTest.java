@@ -2,11 +2,16 @@ package com.simpchatcensor;
 
 import com.simpchatcensor.api.CensorSource;
 import com.simpchatcensor.api.event.SimpChatCensorPreCheckEvent;
+import com.simpchatcensor.api.event.SimpChatCensorViolationEvent;
 import com.simpchatcensor.config.DetectionAction;
+import com.simpchatcensor.config.PluginConfig;
+import com.simpchatcensor.detection.BannedWordManager;
 import com.simpchatcensor.detection.SpamDetector;
+import com.simpchatcensor.detection.DetectionType;
 import com.simpchatcensor.listener.ChatListener;
 import com.simpchatcensor.listener.CommandListener;
 import com.simpchatcensor.listener.ConnectionListener;
+import com.simpchatcensor.util.ViolationLogger;
 import io.papermc.paper.chat.ChatRenderer;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
@@ -19,10 +24,12 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetAddress;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -65,6 +72,153 @@ class ApiPreCheckListenerTest {
             assertSame(player, preCheck.getPlayer());
             assertEquals("bad", preCheck.getContent());
             assertEquals(CensorSource.CHAT, preCheck.getSource());
+            assertTrue(preCheck.isAsynchronous());
+        }
+    }
+
+    @Test
+    void synchronousChatPreCheckMirrorsTheTriggeringEventThreading() {
+        Player player = TestPlayers.player(false);
+        AtomicReference<Event> called = new AtomicReference<>();
+        ApiEventBridge bridge = new ApiEventBridge(event -> {
+            called.set(event);
+            ((SimpChatCensorPreCheckEvent) event).setCancelled(true);
+        });
+        try (SpamDetector spamDetector = new SpamDetector()) {
+            spamDetector.reload(TestConfigs.duplicateMessageSpam());
+            ChatListener listener = new ChatListener(null, spamDetector, null, bridge);
+            Component message = Component.text("bad");
+            AsyncChatEvent event = new AsyncChatEvent(
+                    false,
+                    player,
+                    Set.of(),
+                    ChatRenderer.defaultRenderer(),
+                    message,
+                    message,
+                    null
+            );
+
+            listener.onAsyncChat(event);
+
+            assertFalse(event.isAsynchronous());
+            assertFalse(event.isCancelled());
+            SimpChatCensorPreCheckEvent preCheck = (SimpChatCensorPreCheckEvent) called.get();
+            assertEquals(CensorSource.CHAT, preCheck.getSource());
+            assertFalse(preCheck.isAsynchronous());
+        }
+    }
+
+    @Test
+    void synchronousChatViolationMirrorsTheTriggeringEventThreading() {
+        Player player = TestPlayers.player(false);
+        List<Event> called = new ArrayList<>();
+        ApiEventBridge bridge = new ApiEventBridge(called::add);
+        PluginConfig config = TestConfigs.config(
+                DetectionAction.FILTER,
+                true,
+                List.of("bad"),
+                tempDir
+        );
+        try (BannedWordManager manager = new BannedWordManager(Logger.getAnonymousLogger());
+             SpamDetector spamDetector = new SpamDetector();
+             ViolationLogger logger = new ViolationLogger(Logger.getAnonymousLogger())) {
+            manager.reload(config);
+            spamDetector.reload(config.spam());
+            ActionExecutor executor = new ActionExecutor(
+                    null,
+                    () -> config,
+                    manager,
+                    logger,
+                    bridge
+            );
+            ChatListener listener = new ChatListener(manager, spamDetector, executor, bridge);
+            Component message = Component.text("bad");
+            AsyncChatEvent event = new AsyncChatEvent(
+                    false,
+                    player,
+                    Set.of(),
+                    ChatRenderer.defaultRenderer(),
+                    message,
+                    message,
+                    null
+            );
+
+            listener.onAsyncChat(event);
+
+            assertFalse(event.isAsynchronous());
+            assertFalse(event.isCancelled());
+            assertEquals(Component.text("***"), event.message());
+            assertEquals(2, called.size());
+            SimpChatCensorPreCheckEvent preCheck = (SimpChatCensorPreCheckEvent) called.get(0);
+            SimpChatCensorViolationEvent violation = (SimpChatCensorViolationEvent) called.get(1);
+            assertFalse(preCheck.isAsynchronous());
+            assertFalse(violation.isAsynchronous());
+            assertEquals(CensorSource.CHAT, violation.getSource());
+        }
+    }
+
+    @Test
+    void synchronousChatSpamViolationMirrorsTheTriggeringEventThreading() {
+        Player player = TestPlayers.player(false);
+        List<Event> called = new ArrayList<>();
+        ApiEventBridge bridge = new ApiEventBridge(called::add);
+        PluginConfig config = TestConfigs.config(
+                DetectionAction.CANCEL,
+                true,
+                true,
+                PluginConfig.DEFAULT_COMMAND_WHITELIST,
+                List.of(),
+                tempDir,
+                TestConfigs.duplicateMessageSpam()
+        );
+        try (BannedWordManager manager = new BannedWordManager(Logger.getAnonymousLogger());
+             SpamDetector spamDetector = new SpamDetector();
+             ViolationLogger logger = new ViolationLogger(Logger.getAnonymousLogger())) {
+            manager.reload(config);
+            spamDetector.reload(config.spam());
+            ActionExecutor executor = new ActionExecutor(
+                    null,
+                    () -> config,
+                    manager,
+                    logger,
+                    bridge
+            );
+            ChatListener listener = new ChatListener(manager, spamDetector, executor, bridge);
+            Component message = Component.text("same");
+            AsyncChatEvent first = new AsyncChatEvent(
+                    false,
+                    player,
+                    Set.of(),
+                    ChatRenderer.defaultRenderer(),
+                    message,
+                    message,
+                    null
+            );
+            listener.onAsyncChat(first);
+            assertFalse(first.isCancelled());
+            assertEquals(1, called.size());
+
+            called.clear();
+            AsyncChatEvent second = new AsyncChatEvent(
+                    false,
+                    player,
+                    Set.of(),
+                    ChatRenderer.defaultRenderer(),
+                    message,
+                    message,
+                    null
+            );
+            listener.onAsyncChat(second);
+
+            assertFalse(second.isAsynchronous());
+            assertTrue(second.isCancelled());
+            assertEquals(2, called.size());
+            SimpChatCensorPreCheckEvent preCheck = (SimpChatCensorPreCheckEvent) called.get(0);
+            SimpChatCensorViolationEvent violation = (SimpChatCensorViolationEvent) called.get(1);
+            assertFalse(preCheck.isAsynchronous());
+            assertFalse(violation.isAsynchronous());
+            assertEquals(CensorSource.CHAT, violation.getSource());
+            assertEquals(DetectionType.SPAM, violation.getDetection().type());
         }
     }
 
@@ -104,6 +258,7 @@ class ApiPreCheckListenerTest {
         SimpChatCensorPreCheckEvent preCheck = (SimpChatCensorPreCheckEvent) called.get();
         assertEquals("/msg bad", preCheck.getContent());
         assertEquals(CensorSource.COMMAND, preCheck.getSource());
+        assertFalse(preCheck.isAsynchronous());
     }
 
     @Test
@@ -124,6 +279,7 @@ class ApiPreCheckListenerTest {
         SimpChatCensorPreCheckEvent preCheck = (SimpChatCensorPreCheckEvent) called.get();
         assertEquals(address.getHostAddress(), preCheck.getContent());
         assertEquals(CensorSource.LOGIN, preCheck.getSource());
+        assertFalse(preCheck.isAsynchronous());
     }
 
     @Test
